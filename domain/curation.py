@@ -1,31 +1,26 @@
 """Build a feasible, low-stimulation program with bounded novelty and diverse picks."""
-from hashlib import sha256
 import json
 
 from runtime.dispatch import canonical
 from runtime.errors import BusinessError
 
-from domain import audience, programming, sensory_review
+from domain import audience, programming, ranking, sensory_review
 from domain.input import code, integer, require_row
 
 WEIGHT_SET="quiet-program-v1"
 
 
-def theme_score(profile,theme,observations):
-    recent=observations.get(theme,(0,0))
-    chosen,exposed=recent
-    inferred=(chosen+1.5)/(exposed+3)
-    declared=profile["themes"].get(theme,2)/5
-    return .65*declared+.35*inferred
+def theme_score(profile,theme,observations,weights=None):
+    return ranking.theme_score(profile,theme,observations,weights or ranking.DEFAULT_WEIGHTS)
 
 
-def leeway(profile,proof):
-    quieter=min(1,max(0,(profile["ceiling_db"]-proof["maximum_db"])/30))
-    lit=min(1,max(0,(proof["aisle_lux"]-profile["aisle_minimum"])/25))
-    return quieter*.10+lit*.06
+def leeway(profile,proof,weights=None):
+    return ranking.leeway(profile,proof,weights or ranking.DEFAULT_WEIGHTS)
 
 
-def options(conn,profile,as_of):
+def options(conn,profile,as_of,weights=None):
+    """Rank the current public screenings under the enabled weight set."""
+    weights=weights or enabled(conn)
     selections=[]
     rejected={}
     observations=audience.watch_history(conn,profile["code"])
@@ -42,7 +37,7 @@ def options(conn,profile,as_of):
             rejected[config["showing"]]=problem
             continue
         rights=programming.right(conn,config["permit"])
-        score=theme_score(profile,config["theme"],observations)+leeway(profile,proof)
+        score=ranking.theme_score(profile,config["theme"],observations,weights)+ranking.leeway(profile,proof,weights)
         selections.append({
             "showing":config["showing"],"version":config["version"],"title":config["title"],
             "theme":config["theme"],"venue":config["venue"],"permit_version":rights["version"],
@@ -52,32 +47,27 @@ def options(conn,profile,as_of):
     return selections,rejected,observations
 
 
-def diversify(pool,limit):
-    remaining=sorted(pool,key=lambda item:(-item["score"],item["starts"],item["showing"]))
-    selected=[]
-    themes=set()
-    venues=set()
-    while remaining and len(selected)<limit:
-        best=max(remaining,key=lambda item: (
-            item["score"]+(0.075 if item["theme"] not in themes else 0)+(0.045 if item["venue"] not in venues else 0),
-        ))
-        remaining=[item for item in remaining if item["title"]!=best["title"]]
-        themes.add(best["theme"])
-        venues.add(best["venue"])
-        selected.append({**best,"rank":len(selected)+1})
-    return selected
+def diversify(pool,limit,weights=None):
+    return ranking.diversify(pool,limit,weights or ranking.DEFAULT_WEIGHTS)
+
+
+def enabled(conn):
+    """Recommendations follow only the single enabled weight set."""
+    return ranking.weight_parameters(
+        conn.execute("SELECT * FROM ranking_weights WHERE state='active'").fetchone()
+        or ranking.DEFAULT_WEIGHTS
+    )
 
 
 def snapshot(conn,key,as_of,limit):
     actual=audience.active(conn,key)
-    eligible,blocked,history=options(conn,actual,as_of)
-    ranked=diversify(eligible,limit)
-    fingerprint=sha256(canonical({
-        "model":WEIGHT_SET,"profile_version":actual["version"],
-        "chosen":ranked,"history":history,
-    }).encode()).hexdigest()
+    weights=enabled(conn)
+    eligible,blocked,history=options(conn,actual,as_of,weights)
+    ranked=diversify(eligible,limit,weights)
+    fingerprint=ranking.fingerprint(weights,actual["version"],ranked,history)
     return {"audience":key,"as_of":as_of,"fingerprint":fingerprint,"options":ranked,"blocked":blocked,
-            "visibility":"ready" if ranked else "hold","version":actual["version"]}
+            "visibility":"ready" if ranked else "hold","version":actual["version"],
+            "weights":weights["code"],"weights_version":weights["version"]}
 
 
 def create(conn,data):

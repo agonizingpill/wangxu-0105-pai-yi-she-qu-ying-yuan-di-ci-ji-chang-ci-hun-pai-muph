@@ -19,6 +19,22 @@ class CinemaCase(TestCase):
         seed(self.db)
         self.db.commit()
 
+    def add_showing(self,showing,scene,title,theme,venue,starts,ends,db, lux, arrangement="gentle"):
+        """Publish an extra fictional gentle screening for ranking comparisons."""
+        asset=scene+"-FILM"
+        self.db.execute("INSERT INTO licensed_films VALUES(?,?,?,?)",(asset,title,theme,10))
+        self.db.execute("INSERT INTO playback_rights(code,film,venue,opens,expires,state) VALUES(?,?,?,?,?,'valid')",
+                        ("RIGHT-"+asset,asset,venue,15000,30000))
+        self.db.execute("INSERT INTO event_showings(code,film,active) VALUES(?,?,1)",(showing,asset))
+        self.db.execute(
+            """
+            INSERT INTO showing_revisions(showing,version,venue,permit,starts,ends,volume_cap,moving_light,intermission,arrangement)
+            VALUES(?,1,?,?,?,?,60,0,0,?)
+            """,(showing,venue,"RIGHT-"+asset,starts,ends,arrangement))
+        self.db.execute("INSERT INTO sensory_rechecks VALUES(?,?,1,17300,?,?,1,0,?)",
+                        ("CHECK-"+showing,showing,db,lux,"PROBE-"+showing))
+        self.db.commit()
+
     def invalid(self,pattern,handler,data):
         with self.assertRaisesRegex(BusinessError,pattern):
             handler(self.db,data)

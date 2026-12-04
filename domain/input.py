@@ -32,6 +32,13 @@ def choice(body, name, choices):
     return raw
 
 
+def number(body, name, minimum=0.0, maximum=1.0):
+    raw = body.get(name)
+    if type(raw) not in (int, float) or type(raw) is bool or not minimum <= float(raw) <= maximum:
+        raise BusinessError(f"{name} must be a number from {minimum} to {maximum}", 400)
+    return float(raw)
+
+
 def boolean(body, name):
     raw = body.get(name)
     if type(raw) is not bool:
